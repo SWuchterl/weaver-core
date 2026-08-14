@@ -48,13 +48,24 @@ def to_m2(x, eps=1e-8):
     return m2
 
 
+def atan2(y, x):
+    # torch.atan2(0, 0) == 0, but the legacy ONNX exporter's symbolic decomposes
+    # atan2 into y/x (see torch/onnx/symbolic_opset9.py), which is 0/0 = NaN at
+    # the origin. Zero-padded particle slots hit exactly this point, and the NaN
+    # then poisons the whole attention softmax downstream. Nudge the degenerate
+    # (0, 0) point off the origin so both backends agree.
+    both_zero = (x == 0) & (y == 0)
+    x = torch.where(both_zero, torch.ones_like(x), x)
+    return torch.atan2(y, x)
+
+
 def to_ptrapphim(x, return_mass=True, eps=1e-8):
     # x: (N, 4, ...), dim1 : (px, py, pz, E)
     px, py, pz, energy = x.split((1, 1, 1, 1), dim=1)
     pt = torch.sqrt(to_pt2(x, eps=eps))
     # rapidity = 0.5 * torch.log((energy + pz) / (energy - pz))
     rapidity = 0.5 * torch.log(1 + (2 * pz) / (energy - pz).clamp(min=1e-20))
-    phi = torch.atan2(py, px)
+    phi = atan2(py, px)
     if not return_mass:
         return torch.cat((pt, rapidity, phi), dim=1)
     else:
@@ -67,7 +78,7 @@ def to_spherical(coords):
     x, y, z = coords[:, :3].split((1, 1, 1), dim=1)
     r = torch.sqrt(to_p2(coords, eps=None))
     theta = torch.acos((z / r.clamp(min=1e-8)).clamp(-1, 1))
-    phi = torch.atan2(y, x)
+    phi = atan2(y, x)
     return r, theta, phi
 
 
@@ -75,7 +86,7 @@ def to_cylindrical(coords):
     # x: (N, 4, ...), dim1 : (x, y, z, t)
     x, y, z = coords[:, :3].split((1, 1, 1), dim=1)
     rho = torch.sqrt(to_pt2(coords, eps=None))
-    phi = torch.atan2(y, x)
+    phi = atan2(y, x)
     return rho, phi, z
 
 

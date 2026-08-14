@@ -3,6 +3,7 @@
 import os
 import ast
 import sys
+import time
 import shutil
 import glob
 import argparse
@@ -1131,9 +1132,18 @@ def _main(args):
             if "val" in args.run_mode:
                 _logger.info("Epoch #%d validating" % epoch)
                 if "train" not in args.run_mode:
-                    model.load_state_dict(
-                        torch.load(args.model_prefix + "_epoch-%d_state.pt" % epoch, map_location=dev)
-                    )
+                    state_file = args.model_prefix + "_epoch-%d_state.pt" % epoch
+                    optimizer_file = args.model_prefix + "_epoch-%d_optimizer.pt" % epoch
+                    wait_interval = 30
+                    waited = 0
+                    while not (os.path.exists(state_file) and os.path.exists(optimizer_file)):
+                        if waited == 0:
+                            _logger.info("Checkpoint for epoch %d not found yet, waiting for %s ..." % (epoch, state_file))
+                        time.sleep(wait_interval)
+                        waited += wait_interval
+                        if waited % 600 == 0:
+                            _logger.info("Still waiting for checkpoint for epoch %d (%d s elapsed) ..." % (epoch, waited))
+                    unwrap_model(model).load_state_dict(torch.load(state_file, map_location=dev))
                 valid_metric = evaluate(
                     model,
                     val_loader,
