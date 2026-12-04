@@ -18,6 +18,7 @@ from weaver.utils.logger import _logger, _configLogger
 from weaver.utils.dataset import SimpleIterDataset
 from weaver.utils.import_tools import import_module
 from weaver.utils.data.eval_utils import _register_funcs
+from weaver.utils.data.fileio import _glob_files, _split_name
 from weaver.utils.nn.tools import unwrap_model
 
 # fmt: off
@@ -198,11 +199,9 @@ def to_filelist(args, mode="train"):
     # keyword-based: 'a:/path/to/a b:/path/to/b'
     file_dict = {}
     for f in flist:
-        if ":" in f:
-            name, fp = f.split(":")
-        else:
-            name, fp = "_", f
-        files = glob.glob(fp)
+        name, fp = _split_name(f, "_")
+        # a .txt argument is a frozen file list (one path per line), e.g. a fixed test set while the production grows
+        files = [l.strip() for l in open(fp) if l.strip()] if fp.endswith(".txt") else _glob_files(fp)
         if name in file_dict:
             file_dict[name] += files
         else:
@@ -364,14 +363,11 @@ def test_load(args):
     file_dict = {}
     split_dict = {}
     for f in args.data_test:
-        if ":" in f:
-            name, fp = f.split(":")
-            if "%" in name:
-                name, split = name.split("%")
-                split_dict[name] = int(split)
-        else:
-            name, fp = "", f
-        files = glob.glob(fp)
+        name, fp = _split_name(f, "")
+        if "%" in name:
+            name, split = name.split("%")
+            split_dict[name] = int(split)
+        files = [l.strip() for l in open(fp) if l.strip()] if fp.endswith(".txt") else _glob_files(fp)
         if name in file_dict:
             file_dict[name] += files
         else:

@@ -134,7 +134,7 @@ def _preprocess(table, data_config, options):
         funcs=data_config.var_funcs,
     )
     if len(table) == 0:
-        return []
+        return table, []  # no entry passes the selection: the iterator fetches the next load
     # define new variables
     aux_var_funcs = data_config.train_var_funcs if options["training"] else data_config.test_var_funcs
     table = _build_new_variables(table, aux_var_funcs)

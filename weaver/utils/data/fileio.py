@@ -22,10 +22,61 @@ def _read_hdf5(filepath, branches, load_range=None):
     return ak.Array(outputs)
 
 
+def _split_name(f, default_name):
+    """'name:pattern' -> (name, pattern); a pattern that starts with root:// has no name, URLs keep their colons."""
+    if f.startswith("root://") or ":" not in f:
+        return default_name, f
+    return f.split(":", 1)
+
+
+def _glob_files(pattern):
+    """glob.glob, also for root://host[:port]//path patterns (wildcards expanded with XRootD directory listings)."""
+    import glob
+    if not pattern.startswith("root://"):
+        return glob.glob(pattern)
+    import fnmatch
+    import re
+    from XRootD import client
+    from XRootD.client.flags import DirListFlags
+
+    m = re.match(r"^(root://[^/]+)(/.*)$", pattern)
+    if m is None:
+        raise ValueError("Cannot parse XRootD pattern %s" % pattern)
+    server, path = m.group(1), "/" + m.group(2).lstrip("/")
+    fs = client.FileSystem(server)
+    paths = ["/"]
+    for part in path.strip("/").split("/"):
+        nxt = []
+        for base in paths:
+            if not glob.has_magic(part):
+                nxt.append(base.rstrip("/") + "/" + part)
+                continue
+            status, listing = fs.dirlist(base, DirListFlags.NONE)
+            if not status.ok:
+                continue
+            nxt += [base.rstrip("/") + "/" + e.name for e in listing if fnmatch.fnmatchcase(e.name, part)]
+        paths = nxt
+    # like glob.glob: only existing entries; a wildcard last level comes from a listing, so no stat per file
+    if not glob.has_magic(path.rstrip("/").split("/")[-1]):
+        paths = [p for p in paths if fs.stat(p)[0].ok]
+    return [server + "/" + p for p in paths]
+
+
+def _xrootd_path(filepath):
+    # WEAVER_XROOTD_REDIRECT="/eos/cms=root://eoscms.cern.ch//eos/cms": read local (FUSE) paths through XRootD;
+    # file globbing still uses the local path. XRootD vector reads are much faster than FUSE for range loads.
+    rule = os.environ.get("WEAVER_XROOTD_REDIRECT")
+    if rule:
+        local, remote = rule.split("=", 1)
+        if filepath.startswith(local):
+            return remote + filepath[len(local):]
+    return filepath
+
+
 def _read_root(filepath, branches, load_range=None, treename=None, branch_magic=None):
     import uproot
 
-    with uproot.open(filepath) as f:
+    with uproot.open(_xrootd_path(filepath)) as f:
         if treename is None:
             treenames = set(
                 [k.split(";")[0] for k, v in f.items() if getattr(v, "classname", "") == "TTree"]
@@ -78,10 +129,33 @@ def _read_awkd(filepath, branches, load_range=None):
     return ak.Array(outputs)
 
 
+_PARQUET_BYTES = __import__("collections").OrderedDict()
+
+
 def _read_parquet(filepath, branches, load_range=None):
     import pyarrow.parquet as pq
 
-    pf = pq.ParquetFile(filepath)
+    path = _xrootd_path(filepath) if isinstance(filepath, str) else filepath
+    if isinstance(path, str) and path.startswith("root://"):
+        # pyarrow does not know root://; one request for the whole file (small random reads are latency bound over the WAN)
+        import io
+        from XRootD import client
+
+        data = _PARQUET_BYTES.pop(path, None)
+        if data is None:
+            f = client.File()
+            status, _ = f.open(path)
+            if status.ok:
+                status, data = f.read()
+            f.close()
+            if not status.ok:
+                raise IOError("XRootD read of %s failed: %s" % (path, status.message))
+        # grouped loading reads slices of one file in consecutive loads: keep the last files (LRU, per worker)
+        _PARQUET_BYTES[path] = data
+        while len(_PARQUET_BYTES) > int(os.environ.get("WEAVER_PARQUET_CACHE", 16)):
+            _PARQUET_BYTES.popitem(last=False)
+        return _read_parquet(io.BytesIO(data), branches, load_range=load_range)
+    pf = pq.ParquetFile(path)
     meta = pf.metadata
     n_rg = meta.num_row_groups
 
