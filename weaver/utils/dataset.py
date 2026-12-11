@@ -114,6 +114,11 @@ def _get_reweight_indices(weights, up_sample=True, max_resample=10, weight_scale
     return keep_indices
 
 
+def _get_global_indices(weights):
+    # draw with replacement over the whole cached pool, p ~ weight; one pass = number of events with weight > 0
+    return np.random.choice(len(weights), size=int((weights > 0).sum()), p=weights / weights.sum())
+
+
 def _check_labels(table):
     if np.all(table["_labelcheck_"] == 1):
         return
@@ -144,7 +149,7 @@ def _preprocess(table, data_config, options):
     # compute reweight indices
     if options["reweight"] and data_config.weight_name is not None:
         wgts = _build_weights(table, data_config)
-        indices = _get_reweight_indices(
+        indices = _get_global_indices(wgts) if options.get("global_sampling") else _get_reweight_indices(
             wgts,
             up_sample=options["up_sample"],
             weight_scale=options["weight_scale"],
@@ -178,6 +183,8 @@ def _preprocess(table, data_config, options):
             np.random.shuffle(indices)
     # perform input variable standardization, clipping, padding and stacking
     table = _finalize_inputs(table, data_config)
+    if options.get("global_sampling") and options["reweight"] and data_config.weight_name is not None:
+        table["_gs_wgt_"] = wgts
     return table, indices
 
 
@@ -366,7 +373,9 @@ class _SimpleIter(object):
             while True:
                 if self._in_memory and len(self.indices) > 0:
                     # only need to re-shuffle the indices, if this is not the first entry
-                    if self._sampler_options["shuffle"]:
+                    if "_gs_wgt_" in self.table:
+                        self.indices = _get_global_indices(self.table["_gs_wgt_"])
+                    elif self._sampler_options["shuffle"]:
                         np.random.shuffle(self.indices)
                         _logger.info(f"Re-shuffled DataIter {self._name}")
                     break
@@ -470,6 +479,7 @@ class SimpleIterDataset(torch.utils.data.IterableDataset):
         async_load=True,
         infinity_mode=False,
         in_memory=False,
+        global_sampling=False,
         name="",
     ):
         self._iters = {} if infinity_mode or in_memory else None
@@ -490,6 +500,7 @@ class SimpleIterDataset(torch.utils.data.IterableDataset):
             "weight_scale": weight_scale,
             "max_resample": max_resample,
             "batch_size": batch_size,
+            "global_sampling": global_sampling and for_training,
         }
 
         # ==== torch collate_fn map ====

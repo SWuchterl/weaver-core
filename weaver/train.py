@@ -71,6 +71,8 @@ parser.add_argument('--data-split-num', type=int, default=1,
                     help='for each dataloader worker, split its dataset further into N parts when loading a certain fraction of each file. Setting N > 1 can reduce the workers\' memory usage.')
 parser.add_argument('--data-split-val', type=int, default=None,
                     help='--data-split-num for the validation data loader.')
+parser.add_argument('--global-sampling', action='store_true', default=False,
+                    help='train loader: cache all training events in memory (per worker) and draw each pass with replacement, p ~ sample weight')
 parser.add_argument('--in-memory', action=argparse.BooleanOptionalAction, default=False,
                     help='load the whole dataset (and perform the preprocessing) only once and keep it in memory for the entire run')
 parser.add_argument('--in-memory-val', action=argparse.BooleanOptionalAction, default=None,
@@ -277,6 +279,11 @@ def train_load(args):
         args.data_split_num = 1
         args.fetch_step = 0.002
 
+    if args.global_sampling:
+        args.in_memory = True
+        args.fetch_by_files = False
+        args.fetch_step = 1
+
     if args.in_memory:
         if args.steps_per_epoch is None:
             raise RuntimeError("Must set --steps-per-epoch when using --in-memory!")
@@ -310,6 +317,7 @@ def train_load(args):
         fetch_step=args.fetch_step,
         infinity_mode=args.steps_per_epoch is not None,
         in_memory=args.in_memory,
+        global_sampling=args.global_sampling,
         name="train" + ("" if args.local_rank is None else "_rank%d" % args.local_rank),
     )
     val_data = SimpleIterDataset(
