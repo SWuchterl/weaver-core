@@ -73,6 +73,8 @@ parser.add_argument('--data-split-val', type=int, default=None,
                     help='--data-split-num for the validation data loader.')
 parser.add_argument('--global-sampling', action='store_true', default=False,
                     help='train loader: cache all training events in memory (per worker) and draw each pass with replacement, p ~ sample weight')
+parser.add_argument('--global-sampling-val', action='store_true', default=False,
+                    help='val loader: same as --global-sampling (in memory, p ~ sample weight)')
 parser.add_argument('--in-memory', action=argparse.BooleanOptionalAction, default=False,
                     help='load the whole dataset (and perform the preprocessing) only once and keep it in memory for the entire run')
 parser.add_argument('--in-memory-val', action=argparse.BooleanOptionalAction, default=None,
@@ -283,6 +285,10 @@ def train_load(args):
         args.in_memory = True
         args.fetch_by_files = False
         args.fetch_step = 1
+    if args.global_sampling_val:
+        args.in_memory_val = True
+        args.fetch_by_files = False
+        args.fetch_step_val = 1
 
     if args.in_memory:
         if args.steps_per_epoch is None:
@@ -332,6 +338,7 @@ def train_load(args):
         fetch_step=args.fetch_step_val,
         infinity_mode=args.steps_per_epoch_val is not None,
         in_memory=args.in_memory_val,
+        global_sampling=args.global_sampling_val,
         name="val" + ("" if args.local_rank is None else "_rank%d" % args.local_rank),
     )
     num_workers_train = min(args.num_workers, max(1, int(len(train_files) * args.file_fraction)))
